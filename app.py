@@ -1,5 +1,8 @@
 from __future__ import annotations
 
+import base64
+import binascii
+import hmac
 import json
 import os
 import re
@@ -13,7 +16,7 @@ from pathlib import Path
 from typing import Any
 
 from fastapi import FastAPI, File, Form, HTTPException, UploadFile
-from fastapi.responses import FileResponse, HTMLResponse
+from fastapi.responses import FileResponse, HTMLResponse, Response
 from fastapi.staticfiles import StaticFiles
 
 
@@ -22,9 +25,47 @@ WEB_DIR = ROOT / "web"
 TEMPLATE_NOTEBOOK = ROOT / "backend" / "processing_template.ipynb"
 JOBS_DIR = Path(os.environ.get("LANDUSE_JOBS_DIR", ROOT / "runtime" / "jobs")).resolve()
 JOBS_DIR.mkdir(parents=True, exist_ok=True)
+GEOTERRA_MODE = os.environ.get("GEOTERRA_MODE", "local").strip().lower()
+AUTH_USERNAME = os.environ.get("GEOTERRA_AUTH_USERNAME", "")
+AUTH_PASSWORD = os.environ.get("GEOTERRA_AUTH_PASSWORD", "")
+MAX_UPLOAD_BYTES = int(os.environ.get("GEOTERRA_MAX_UPLOAD_BYTES", str(2 * 1024**3)))
+JOB_TTL_SECONDS = float(os.environ.get("GEOTERRA_JOB_TTL_HOURS", "24")) * 60 * 60
 
 app = FastAPI(title="GeoTerra | Sistem Pemetaan Guna Tanah", docs_url=None, redoc_url=None)
 app.mount("/assets", StaticFiles(directory=WEB_DIR), name="assets")
+
+
+@app.middleware("http")
+async def protect_cloud_app(request, call_next):
+    if GEOTERRA_MODE != "cloud" or request.url.path == "/api/health":
+        return await call_next(request)
+
+    if not AUTH_USERNAME or not AUTH_PASSWORD:
+        return HTMLResponse(
+            "Akses cloud belum dikonfigurasi. Tetapkan GEOTERRA_AUTH_USERNAME dan "
+            "GEOTERRA_AUTH_PASSWORD pada tetapan rahsia hos.",
+            status_code=503,
+        )
+
+    authorization = request.headers.get("authorization", "")
+    valid_credentials = False
+    try:
+        scheme, encoded = authorization.split(" ", 1)
+        if scheme.lower() == "basic":
+            decoded = base64.b64decode(encoded, validate=True).decode("utf-8")
+            username, password = decoded.split(":", 1)
+            valid_credentials = hmac.compare_digest(username, AUTH_USERNAME) and hmac.compare_digest(
+                password, AUTH_PASSWORD
+            )
+    except (ValueError, UnicodeDecodeError, binascii.Error):
+        valid_credentials = False
+
+    if not valid_credentials:
+        return Response(
+            status_code=401,
+            headers={"WWW-Authenticate": 'Basic realm="GeoTerra", charset="UTF-8"'},
+        )
+    return await call_next(request)
 
 _jobs: dict[str, dict[str, Any]] = {}
 _jobs_lock = threading.Lock()
@@ -88,10 +129,17 @@ def safe_name(filename: str | None, fallback: str) -> str:
     return name or fallback
 
 
-async def save_upload(upload: UploadFile, destination: Path) -> None:
+async def save_upload(upload: UploadFile, destination: Path, max_bytes: int) -> None:
     destination.parent.mkdir(parents=True, exist_ok=True)
+    written = 0
     with destination.open("wb") as target:
         while chunk := await upload.read(1024 * 1024):
+            written += len(chunk)
+            if written > max_bytes:
+                raise ValueError(
+                    f"Fail {upload.filename or ''} melebihi had "
+                    f"{max_bytes / 1024**3:.1f} GB bagi setiap fail."
+                )
             target.write(chunk)
 
 
@@ -133,6 +181,37 @@ def update_status(job_id: str, **changes: Any) -> None:
         if job_id in _jobs:
             _jobs[job_id].update(changes)
             _jobs[job_id]["updated_at"] = datetime.now(timezone.utc).isoformat()
+
+
+def cleanup_expired_jobs() -> None:
+    cutoff = datetime.now(timezone.utc).timestamp() - JOB_TTL_SECONDS
+    try:
+        job_dirs = list(JOBS_DIR.iterdir())
+    except OSError:
+        return
+    for job_dir in job_dirs:
+        if not job_dir.is_dir():
+            continue
+        with _jobs_lock:
+            state = _jobs.get(job_dir.name, {}).get("state")
+        if state in {"queued", "processing"}:
+            continue
+        try:
+            if job_dir.stat().st_mtime < cutoff:
+                shutil.rmtree(job_dir, ignore_errors=True)
+                with _jobs_lock:
+                    _jobs.pop(job_dir.name, None)
+        except OSError:
+            continue
+
+
+def expiry_worker() -> None:
+    while True:
+        cleanup_expired_jobs()
+        threading.Event().wait(60 * 60)
+
+
+threading.Thread(target=expiry_worker, name="landuse-job-cleanup", daemon=True).start()
 
 
 def update_notebook_paths(notebook: dict[str, Any], paths: dict[str, str], class_field: str) -> None:
@@ -268,12 +347,15 @@ def home() -> str:
 def health() -> dict[str, Any]:
     missing = missing_dependencies()
     has_kernel = kernel_available()
+    auth_configured = GEOTERRA_MODE != "cloud" or bool(AUTH_USERNAME and AUTH_PASSWORD)
     return {
-        "ready": not missing and TEMPLATE_NOTEBOOK.exists() and has_kernel,
+        "ready": not missing and TEMPLATE_NOTEBOOK.exists() and has_kernel and auth_configured,
         "missing_dependencies": missing,
         "notebook_available": TEMPLATE_NOTEBOOK.exists(),
         "kernel_available": has_kernel,
-        "mode": "local",
+        "mode": GEOTERRA_MODE,
+        "auth_configured": auth_configured,
+        "max_upload_bytes": MAX_UPLOAD_BYTES,
     }
 
 
@@ -313,9 +395,24 @@ async def create_job(
     input_dir = job_dir / "input"
     input_dir.mkdir(parents=True, exist_ok=True)
     try:
-        await save_upload(training, input_dir / f"training{Path(training.filename or '').suffix.lower()}")
-        await save_upload(boundary, input_dir / f"boundary{Path(boundary.filename or '').suffix.lower()}")
-        await save_upload(sentinel, input_dir / f"sentinel{Path(sentinel.filename or '').suffix.lower()}")
+        await save_upload(
+            training,
+            input_dir / f"training{Path(training.filename or '').suffix.lower()}",
+            MAX_UPLOAD_BYTES,
+        )
+        await save_upload(
+            boundary,
+            input_dir / f"boundary{Path(boundary.filename or '').suffix.lower()}",
+            MAX_UPLOAD_BYTES,
+        )
+        await save_upload(
+            sentinel,
+            input_dir / f"sentinel{Path(sentinel.filename or '').suffix.lower()}",
+            MAX_UPLOAD_BYTES,
+        )
+    except ValueError as exc:
+        shutil.rmtree(job_dir, ignore_errors=True)
+        raise HTTPException(status_code=413, detail=str(exc)) from exc
     except Exception:
         shutil.rmtree(job_dir, ignore_errors=True)
         raise
@@ -383,4 +480,6 @@ def cleanup_job(job_id: str) -> dict[str, bool]:
 if __name__ == "__main__":
     import uvicorn
 
-    uvicorn.run("app:app", host="127.0.0.1", port=8765, reload=False)
+    host = os.environ.get("HOST", "127.0.0.1")
+    port = int(os.environ.get("PORT", "8765"))
+    uvicorn.run("app:app", host=host, port=port, reload=False)
