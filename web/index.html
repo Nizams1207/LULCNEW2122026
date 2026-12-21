@@ -199,7 +199,7 @@
         </div>
         <div><span class="brand-name">GeoTerra</span><span class="brand-sub">LAND INTELLIGENCE</span></div>
       </div>
-      <div class="top-meta"><span class="local-pill"><span class="small-dot"></span> Berjalan pada komputer ini</span></div>
+      <div class="top-meta"><span class="local-pill"><span class="small-dot"></span> <span id="runtimeLabel">Berjalan pada komputer ini</span></span></div>
     </header>
 
     <main>
@@ -209,7 +209,7 @@
           <h1>Daripada imej satelit, <span>jadi peta.</span></h1>
           <p class="hero-copy">Muat naik data kajian anda. GeoTerra akan menjalankan pipeline pemprosesan, menguji model klasifikasi dan menyediakan peta serta laporan dalam satu pakej.</p>
           <div class="hero-chips">
-            <span class="chip"><svg width="14" height="14" viewBox="0 0 24 24" fill="none"><path d="M12 3v12m0-12L8 7m4-4 4 4M5 14v5a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-5" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg> Fail kekal pada komputer anda</span>
+            <span class="chip"><svg width="14" height="14" viewBox="0 0 24 24" fill="none"><path d="M12 3v12m0-12L8 7m4-4 4 4M5 14v5a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-5" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg> <span id="dataPrivacyNote">Fail kekal pada komputer anda</span></span>
             <span class="chip"><svg width="14" height="14" viewBox="0 0 24 24" fill="none"><path d="M4 19h16M6 16l3-4 2 2 4-7 3 3" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg> 5 model pembelajaran mesin</span>
           </div>
         </div>
@@ -308,11 +308,11 @@
           </div>
           <button class="run-btn" id="runButton" type="button" disabled>Mula pemprosesan</button>
           <div class="ready-note"><svg width="13" height="13" viewBox="0 0 20 20" fill="none"><circle cx="10" cy="10" r="7.5" stroke="currentColor" stroke-width="1.4"/><path d="M10 9v4m0-6h.01" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg><span id="readyNote">Pilih semua fail dan folder simpanan untuk bermula.</span></div>
-          <div class="system-status" id="systemStatus"><svg width="14" height="14" viewBox="0 0 20 20" fill="none"><circle cx="10" cy="10" r="7.5" stroke="currentColor" stroke-width="1.4"/><path d="M10 9v4m0-6h.01" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg><span>Menyambung kepada enjin pemprosesan tempatan…</span></div>
+          <div class="system-status" id="systemStatus"><svg width="14" height="14" viewBox="0 0 20 20" fill="none"><circle cx="10" cy="10" r="7.5" stroke="currentColor" stroke-width="1.4"/><path d="M10 9v4m0-6h.01" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg><span id="initialStatus">Menyambung kepada enjin pemprosesan tempatan…</span></div>
         </aside>
       </section>
     </main>
-    <div class="footer-note">GeoTerra · Pemprosesan setempat untuk aliran kerja kajian guna tanah</div>
+    <div class="footer-note" id="runtimeFooter">GeoTerra · Pemprosesan setempat untuk aliran kerja kajian guna tanah</div>
   </div>
 
   <script>
@@ -321,6 +321,7 @@
     let currentJobId = null;
     let pollTimer = null;
     let engineReady = false;
+    let isCloudMode = false;
     let resultSaved = false;
     const stages = ["Pra-pemprosesan", "Persampelan", "Latihan model", "Pemetaan", "Laporan"];
     const $ = (id) => document.getElementById(id);
@@ -335,7 +336,7 @@
       const folderReady = !!outputFolder || !window.showDirectoryPicker;
       const button = $("runButton");
       button.disabled = !(filesReady && folderReady && engineReady) || ["queued", "processing"].includes(button.dataset.state);
-      if (!engineReady) $("readyNote").textContent = "Pasang kebergantungan pada komputer ini sebelum pemprosesan.";
+      if (!engineReady) $("readyNote").textContent = isCloudMode ? "Backend cloud belum bersedia. Semak konfigurasi akses atau pemprosesan." : "Pasang kebergantungan pada komputer ini sebelum pemprosesan.";
       else if (!filesReady) $("readyNote").textContent = "Pilih tiga fail input untuk mengaktifkan pemprosesan.";
       else if (!folderReady) $("readyNote").textContent = "Pilih folder simpanan hasil untuk meneruskan.";
       else $("readyNote").textContent = "Input lengkap. Sistem sedia menjalankan pipeline kajian.";
@@ -397,7 +398,7 @@
       try {
         outputFolder = await window.showDirectoryPicker({ mode: "readwrite" });
         $("folderName").textContent = `Folder dipilih: ${outputFolder.name}`;
-        if (engineReady) setSystemStatus("Enjin tempatan sedia. Fail kajian kekal pada komputer anda.", "ready");
+        if (engineReady) setSystemStatus(isCloudMode ? "Backend cloud sedia. Fail kajian akan dihantar ke server untuk diproses." : "Enjin tempatan sedia. Fail kajian kekal pada komputer anda.", "ready");
         updateReady();
       } catch (error) {
         if (error.name !== "AbortError") setSystemStatus("Folder tidak dapat dipilih. Cuba sekali lagi.", "error");
@@ -408,15 +409,23 @@
       try {
         const response = await fetch("/api/health");
         const data = await response.json();
+        isCloudMode = data.mode === "cloud";
+        $("runtimeLabel").textContent = isCloudMode ? "Pemprosesan di server cloud" : "Berjalan pada komputer ini";
+        $("dataPrivacyNote").textContent = isCloudMode ? "Fail dihantar ke server untuk diproses" : "Fail kekal pada komputer anda";
+        $("runtimeFooter").textContent = isCloudMode ? "GeoTerra · Fail kajian dihantar ke server cloud untuk diproses" : "GeoTerra · Pemprosesan setempat untuk aliran kerja kajian guna tanah";
+        $("initialStatus").textContent = isCloudMode ? "Menyambung kepada backend cloud…" : "Menyambung kepada enjin pemprosesan tempatan…";
         engineReady = !!data.ready;
-        if (engineReady) setSystemStatus("Enjin pemprosesan sedia. Fail kekal pada komputer anda.", "ready");
+        if (!data.auth_configured) {
+          setSystemStatus("Hos belum menetapkan nama pengguna dan kata laluan cloud.", "error");
+          engineReady = false;
+        } else if (engineReady) setSystemStatus(isCloudMode ? "Backend cloud sedia. Fail akan dihantar ke server untuk diproses." : "Enjin pemprosesan sedia. Fail kekal pada komputer anda.", "ready");
         else {
           const missing = data.missing_dependencies?.join(", ") || (!data.kernel_available ? "kernel GeoTerra" : "templat notebook");
-          setSystemStatus(`Kebergantungan belum lengkap: ${missing}. Rujuk fail README untuk pemasangan.`, "error");
+          setSystemStatus(isCloudMode ? `Backend belum lengkap: ${missing}.` : `Kebergantungan belum lengkap: ${missing}. Rujuk fail README untuk pemasangan.`, "error");
         }
       } catch (error) {
         engineReady = false;
-        setSystemStatus("Enjin tempatan belum berjalan. Mulakan aplikasi melalui fail run_windows.bat atau run_mac_linux.sh.", "error");
+        setSystemStatus(isCloudMode ? "Backend cloud belum dapat dicapai. Cuba muat semula halaman." : "Enjin tempatan belum berjalan. Mulakan aplikasi melalui fail run_windows.bat atau run_mac_linux.sh.", "error");
       }
       updateReady();
     }
@@ -530,7 +539,7 @@
       $("errorMessage").classList.remove("visible");
       $("resultLinks").classList.remove("visible");
       $("processPanel").className = "panel process-panel visible processing";
-      $("processHeading").textContent = "Fail sedang dimuat naik secara setempat";
+      $("processHeading").textContent = isCloudMode ? "Fail sedang dihantar ke backend cloud" : "Fail sedang dimuat naik secara setempat";
       $("processStep").textContent = "Menyediakan fail kajian";
       try {
         const response = await fetch("/api/jobs", { method: "POST", body: form });
