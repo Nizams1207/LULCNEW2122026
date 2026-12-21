@@ -1,6 +1,6 @@
 # GeoTerra — Sistem Pemetaan Guna Tanah
 
-Aplikasi web tempatan dengan antara muka GeoTerra dan FastAPI sebagai lapisan backend. Ia menerima tiga input kajian, menjalankan notebook yang dibekalkan sebagai pipeline, kemudian membungkus semua output ke dalam satu fail ZIP.
+Aplikasi web GeoTerra menerima tiga input kajian, menjalankan notebook yang dibekalkan sebagai pipeline, kemudian membungkus semua output ke dalam satu fail ZIP. Aplikasi boleh dijalankan pada komputer sendiri atau dihoskan sebagai aplikasi web.
 
 ## Aliran penggunaan
 
@@ -10,7 +10,7 @@ Aplikasi web tempatan dengan antara muka GeoTerra dan FastAPI sebagai lapisan ba
 4. Tekan **Mula pemprosesan**. Aplikasi akan memaparkan kemajuan sel notebook.
 5. Pakej ZIP akan disimpan ke folder destinasi.
 
-Backend hanya mendengar pada `127.0.0.1`. Input dan hasil tidak dihantar ke pelayan awan.
+Dalam mod lokal, backend hanya mendengar pada `127.0.0.1` dan input tidak dihantar ke pelayan awan. Dalam mod cloud, fail input dihantar kepada server untuk diproses. Selepas selesai, hasil ZIP boleh disimpan melalui browser ke folder komputer yang dipilih.
 
 ## Format input
 
@@ -48,6 +48,29 @@ python app.py
 ```
 
 Buka `http://127.0.0.1:8765` dalam Chrome atau Edge. Aplikasi meminta akses folder hanya selepas pengguna menekan **Pilih folder**. Jika browser tidak menyokong pemilihan folder, hasil ZIP dimuat turun melalui fungsi muat turun browser.
+
+## Deployment cloud melalui GitHub dan Render
+
+GitHub menyimpan source code. Untuk menjalankan Python dan notebook, gunakan web service pada host seperti Render; GitHub Pages sendiri hanya menghoskan laman statik.
+
+1. Pastikan `Dockerfile` berada di root repository GitHub.
+2. Dalam Render, pilih **New → Web Service**, sambungkan repository `Nizams1207/LULCNEW2122026`, dan pilih runtime **Docker**.
+3. Pilih pelan berbayar dengan RAM yang mencukupi untuk raster dan latihan model. Pelan percuma tidak mempunyai persistent disk dan RAM-nya rendah untuk pipeline ini.
+4. Tambah persistent disk pada path `/var/data`. Saiz disk perlu menampung fail input dan hasil sementara; 20 GB ialah titik mula, tambah jika fail Sentinel-2 besar.
+5. Tetapkan environment variables berikut. Masukkan kata laluan sebagai secret dan jangan commit nilainya ke GitHub.
+
+   ```text
+   GEOTERRA_MODE=cloud
+   GEOTERRA_AUTH_USERNAME=<nama pengguna pilihan>
+   GEOTERRA_AUTH_PASSWORD=<kata laluan panjang dan unik>
+   LANDUSE_JOBS_DIR=/var/data/jobs
+   GEOTERRA_MAX_UPLOAD_BYTES=2147483648
+   ```
+
+6. Tetapkan health check path kepada `/api/health`, kemudian deploy. Render boleh deploy semula apabila perubahan ditolak ke branch yang disambungkan.
+7. Buka URL HTTPS yang diberikan Render. Browser akan meminta nama pengguna dan kata laluan. Pilih folder hasil; setiap fail input boleh sehingga 2 GB secara lalai.
+
+Gunakan satu instance kerana status kerja disimpan dalam memori proses. Fail kerja dipadam apabila hasil berjaya disalin ke komputer, atau selepas 24 jam jika kerja tertinggal. Muat naik data kajian hanya jika tuan bersetuju ia diproses pada server cloud.
 
 ## Pemetaan backend kepada notebook
 
