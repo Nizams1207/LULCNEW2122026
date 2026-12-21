@@ -1,0 +1,4 @@
+{$GEOTERRA_DOMAIN} {
+    encode zstd gzip
+    reverse_proxy geoterra:10000
+}
