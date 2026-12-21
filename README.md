@@ -49,28 +49,39 @@ python app.py
 
 Buka `http://127.0.0.1:8765` dalam Chrome atau Edge. Aplikasi meminta akses folder hanya selepas pengguna menekan **Pilih folder**. Jika browser tidak menyokong pemilihan folder, hasil ZIP dimuat turun melalui fungsi muat turun browser.
 
-## Deployment cloud melalui GitHub dan Render
+## Deployment cloud percuma melalui OCI Always Free
 
-GitHub menyimpan source code. Untuk menjalankan Python dan notebook, gunakan web service pada host seperti Render; GitHub Pages sendiri hanya menghoskan laman statik.
+GitHub menyimpan source code; GitHub Pages sahaja tidak boleh menjalankan Python dan notebook. Untuk backend cloud tanpa bayaran bulanan, repo ini disediakan untuk Oracle Cloud Infrastructure (OCI) Always Free menggunakan VM Ampere A1. Had free tier yang didokumenkan Oracle ialah jumlah 2 OCPU, 12 GB RAM dan sehingga 200 GB storan block dalam home region. Sumber melebihi had boleh dikenakan bayaran jika akaun dinaik taraf; kekal dalam label Always Free. Ketersediaan VM bergantung pada kapasiti region. OCI boleh meminta kad dan nombor telefon untuk pengesahan akaun, tetapi menyatakan kad tidak dicaj selagi akaun tidak dinaik taraf.
 
-1. Pastikan `Dockerfile` berada di root repository GitHub.
-2. Dalam Render, pilih **New → Web Service**, sambungkan repository `Nizams1207/LULCNEW2122026`, dan pilih runtime **Docker**.
-3. Pilih pelan berbayar dengan RAM yang mencukupi untuk raster dan latihan model. Pelan percuma tidak mempunyai persistent disk dan RAM-nya rendah untuk pipeline ini.
-4. Tambah persistent disk pada path `/var/data`. Saiz disk perlu menampung fail input dan hasil sementara; 20 GB ialah titik mula, tambah jika fail Sentinel-2 besar.
-5. Tetapkan environment variables berikut. Masukkan kata laluan sebagai secret dan jangan commit nilainya ke GitHub.
+1. Cipta akaun OCI dan pilih home region. Di Compute, cipta VM Ubuntu ARM64 menggunakan shape **VM.Standard.A1.Flex**. Kekalkan penggunaan dalam had Always Free (maksimum 2 OCPU dan 12 GB RAM keseluruhan). Pilih saiz boot volume dalam kuota storan Always Free.
+2. Aktifkan public IPv4 dan benarkan trafik masuk TCP **22, 80 dan 443** pada VCN/security list OCI serta firewall VM. Jangan buka port 10000 kepada internet.
+3. Arahkan rekod DNS `A` bagi domain atau subdomain tanpa bayaran ke public IPv4 VM. Caddy memerlukan hostname DNS yang berfungsi untuk mengeluarkan HTTPS automatik. Tanpa hostname DNS ini, konfigurasi HTTPS belum lengkap.
+4. Pasang Docker Engine bersama Docker Compose plugin pada VM Ubuntu, kemudian clone repo dan masuk ke folder repo:
 
-   ```text
-   GEOTERRA_MODE=cloud
-   GEOTERRA_AUTH_USERNAME=<nama pengguna pilihan>
-   GEOTERRA_AUTH_PASSWORD=<kata laluan panjang dan unik>
-   LANDUSE_JOBS_DIR=/var/data/jobs
-   GEOTERRA_MAX_UPLOAD_BYTES=2147483648
+   ```bash
+   git clone https://github.com/Nizams1207/LULCNEW2122026.git
+   cd LULCNEW2122026
+   cp .env.example .env
+   nano .env
+   chmod 600 .env
    ```
 
-6. Tetapkan health check path kepada `/api/health`, kemudian deploy. Render boleh deploy semula apabila perubahan ditolak ke branch yang disambungkan.
-7. Buka URL HTTPS yang diberikan Render. Browser akan meminta nama pengguna dan kata laluan. Pilih folder hasil; setiap fail input boleh sehingga 2 GB secara lalai.
+5. Dalam `.env`, masukkan hostname DNS sebenar, nama pengguna dan kata laluan yang unik. Jangan commit `.env` ke GitHub. Fail itu telah ditambah dalam `.dockerignore`.
+6. Bina dan hidupkan backend serta reverse proxy HTTPS:
 
-Gunakan satu instance kerana status kerja disimpan dalam memori proses. Fail kerja dipadam apabila hasil berjaya disalin ke komputer, atau selepas 24 jam jika kerja tertinggal. Muat naik data kajian hanya jika tuan bersetuju ia diproses pada server cloud.
+   ```bash
+   docker compose up -d --build
+   docker compose ps
+   docker compose logs -f
+   ```
+
+7. Selepas Caddy memperoleh sijil HTTPS, buka `https://<GEOTERRA_DOMAIN>`. Browser akan meminta nama pengguna dan kata laluan. Fail kajian akan dimuat naik kepada VM untuk pemprosesan; setiap input dihadkan kepada 2 GB. Hasil ZIP boleh dimuat turun ke komputer. Fail kerja dipadam selepas hasil berjaya dimuat turun atau selepas 24 jam.
+
+`compose.yaml` membina aplikasi GeoTerra dan menyimpan fail kerja dalam volume Docker pada boot disk VM. Caddy menerbitkan hanya HTTPS pada port 443 dan mengurus sijil secara automatik. Jangan hantar input kajian ke pelayan sehingga tuan bersetuju dengan penyimpanan dan pemprosesan di cloud.
+
+**Had free tier:** Oracle boleh mengambil semula VM Always Free yang dianggap idle mengikut metrik penggunaan 7 hari; kapasiti A1 juga mungkin tiada di sesetengah region. TensorFlow Linux ARM64 menggunakan binaan CPU yang disediakan pihak ketiga (AWS) dan diedarkan secara *as-is*. Pakej geospatial dan model perlu berjaya dibina pada ARM64 sebelum sistem boleh digunakan; deployment ini belum diuji pada VM OCI.
+
+**Pilihan percuma sepenuhnya:** compute OCI dalam kuota Always Free, GitHub untuk source code, DNS percuma yang menunjuk ke VM dan sijil HTTPS automatik Caddy. Jika domain/subdomain percuma tidak tersedia, hostname HTTPS perlu diperoleh terlebih dahulu. OCI console mesti boleh diakses untuk mencipta VM.
 
 ## Pemetaan backend kepada notebook
 
